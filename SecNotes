@@ -1,0 +1,31 @@
+-> The tactic and technique fields come from MITRE ATT&CK, a public catalog of how attackers operate. It's what lets everyone describe attacks using the same words:
+    -> A tactic is the attacker's goal at that step. The why. For example, Credential Access (TA0006) means they're trying to steal passwords.
+    -> A technique is the method they used to reach that goal. The how. For example, OS Credential Dumping (T1003) is one way of stealing passwords, by pulling them from where the operating system keeps them, such as its memory or the Security Account Manager (SAM) database.
+Every technique belongs to one or more tactics. So once you've worked out what the attacker was doing and why, you pick the tactic first, then the technique that matches.
+
+-> npm packages can include a "postinstall" script, a script that runs automatically right after the package is installed.
+
+->  Attackers compromise something earlier in the "supply chain," like a software package, so it reaches the real target through normal use.
+
+-> Decribe a security event using 5 W's:
+Who: the user and the machine involved.
+What: what happened.
+When: the time of the activity.
+Where: where it happened, like the folder, the registry key, or the domain.
+Why: the reason behind it, such as what the attacker was trying to achieve.
+
+-> Reading Flags:
+-NoP is short for -NoProfile. It skips the user's PowerShell profile, so nothing in it can get in the way.
+-W Hidden is short for -WindowStyle Hidden. No window pops up, so Tom never sees it run.
+-EncodedCommand means the script that follows is Base64-encoded. It's not encryption, just a way to turn text into a string of letters and numbers. But it does stop anyone from reading the command at a glance.
+
+-> we wrote the domain with [.] in place of each dot. That's called defanging, and security teams do it so that nobody visits a malicious address by accident. We'll write it that way in this room, except in the decoded script, searches, and IOCs, where you need the real value.
+
+-> In SysMon, eventcode 1	A process started, 13	A registry value was set, 22	A DNS lookup
+
+-> What's a Run Key?
+Windows keeps a list of programs to start every time a user logs in. One of the places it keeps that list is a registry key called Run:
+HKCU\Software\Microsoft\Windows\CurrentVersion\Run
+Every value under this key is a command, and Windows runs each one at login. Plenty of normal software uses it. That's how chat apps and cloud sync tools start up on their own. And that's exactly why attackers like it too. One extra line in a long list is easy to miss.
+
+-> HKCU or HKU: HKU (HKEY_USERS) holds the registry settings of every user on the machine, each under their own Security Identifier (SID). HKCU (HKEY_CURRENT_USER) is a shortcut to whichever of those belongs to the user who's signed in. The script wrote to HKCU, and Sysmon recorded the real location behind it. When you record the IOC, use the path exactly as it appears in the logs.

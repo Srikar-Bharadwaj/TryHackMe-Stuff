@@ -1,0 +1,117 @@
+Today's 30th of December, 2026. And planning to complete the Threat Hunting Simulator done by TryHackMe room Health Hazard (Easy)
+
+My Learning Objectives:
+Learn how a Threat Hunting Simulator scenario works, from the hypothesis to the final report.
+Find your way around the threat intel, the SIEM, the documentation, and the timeline.
+Search Splunk to follow an attack from one event to the next.
+Map what you find to MITRE ATT&CK tactics and techniques.
+Build an attack chain and decide whether the hypothesis is proven.
+Understand the results screen and the feedback on your hunt.
+
+Initial Hypothesis: An attacker may have leveraged a compromised third-party software package to gain initial access to the system and silently stage a payload for later execution. They likely established persistence to maintain access without immediate detection.
+
+Objectives:
+Determine how a threat actor first gained a foothold (access) on the system. Identify suspicious activity that may point to the initial compromise method.
+Investigate signs of malicious execution following the initial access. Analyse the logs and system behaviour to uncover the attacker's actions.
+Identify any mechanisms the attacker used to maintain access across system restarts or user sessions. Look for indicators of persistence that could allow long
+
+What's Expected:
+1. Validate a Hunting Hypothesis: Investigate the given hypothesis and determine - based on your findings - whether it is valid or not.
+2. Review IOCs from External Sources: Analyse the list of Indicators of Compromise provided by security teams from compromised partner organisations. These may lead you to uncover additional malicious activity or pivot points.
+3. Reconstruct the Attack Chain: Perform a detailed investigation within the environment and reconstruct the attack chain, starting from the initial point of compromise to the attacker's final objective.
+4. Determine the Scope of the Incident: Identify the impacted users, systems, and assets. Understanding the full scope is critical for response and containment.
+5. Generate a Final Threat Hunting Report: Based on your findings and the reconstructed attack chain, compile a final Threat Hunting report highlighting the key observations and affected entities.
+
+IOC':
+Host-Based IOCs ->
+Type	Value
+NPM Package	healthchk-lib@1.0.1
+Registry Path	HKCU\Software\Microsoft\Windows\CurrentVersion\Run
+Registry Value Name	Windows Update Monitor
+Registry Value Data	powershell.exe -NoP -W Hidden -EncodedCommand <base64>
+Downloaded File Path	%APPDATA%\SystemHealthUpdater.exe
+PowerShell Command	Invoke-WebRequest -Uri ... -OutFile ...
+Process Execution	powershell.exe -NoP -W Hidden -EncodedCommand ...
+Script Artifact	Found in package.json under "postinstall"
+
+Network-Based IOCs ->
+Type	Value
+Download URL	http://global-update.wlndows.thm/SystemHealthUpdater.exe
+Hostname Contacted	global-update.wlndows.thm
+Protocol	HTTP (unencrypted)
+Port	80
+Traffic Behavior	Outbound file download to %APPDATA% via PowerShell
+--------------------------------------------------------------------------------------------------
+
+-> Just saw the documentation, saying about the company and Employees & Digital Assests Inventory (Network and Subnets, Endpoints and Network Devices)
+-> Moving on to Splunk, it shows 1,051 events (before 12/30/26 9:41:24.000 AM) (That's a lot), from 3 computers (paw-tabitha	662	62.988%	; paw-tom	289	27.498%	; paw-penny	100	9.515%)
+-> Spot a host (the address of the server that collected the logs) -> 10.10.157.117:8989
+-> On reading the intial hypothesis again, i broke it into 3 statements:
+  ->Someone got in through a compromised software package -> They staged a payload to run later -> They set up persistence
+
+-> Starting with the search, threat intelligence report gives us a name: healthchk-lib@1.0.1 (Host-based IOC), so on searching for it in the splunk (index=* healthchk-lib) it listed 4 events and the four event are from the same computer - "Paw Tom"
+(Tom Whiskers	Co-Founder & Content Strategist (Interim IT)	tom@pawpress.me)
+-> Looking the oldest log (At 6/21/25 10:58:24.000 AM), it shows that the user running the installation command (install healthchk-lib@1.0.1) in the windows powershell
+-> Then the log after it (At 10:58:27), C:\Development\node_modules\healthchk-lib\scripts\postinstall.ps1
+-> Also the log reveals the account as itadmin-tom" 
+
+From these we can guess:
+What was the attacker trying to do at this step? Get into the environment for the first time. That's the Initial Access tactic, TA0001.
+And how? They didn't break in directly. They poisoned a package that Tom installed himself, trusting it was safe. That's Supply Chain Compromise, T1195.
+
+# we found how the attacker got into the system
+
+-> Following the Process Chain, on searching for process starts on Tom's machine whose parent is node.exe (index=* ComputerName=paw-tom EventCode=1 ParentImage="*node.exe"), we get just one event with node.exe starts cmd.exe, and its CommandLine shows what cmd.exe was told to run: PowerShell,
+-> On decoding the base64 encoded message to UTF-16LE (1200), it shows the hidden script that's kept to run by the powershell, hidden by the attacker. This is what those commands does:
+    -It downloads SystemHealthUpdater.exe from global-update[.]wlndows[.]thm and saves it in the user's AppData folder, -It builds a second encoded command that just starts that file, -It saves that command in the registry, so it runs every time Tom logs in
+-> The script tries to download a file, so let's check whether the machine looked up that domain. On Searching for DNS lookups (EventCode 22) (index=* ComputerName=paw-tom EventCode=22 QueryName="*wlndows*"), we got one event at 6/21/25 10:58:29.000 AM.
+-> powershell.exe looks up global-update[.]wlndows[.]thm. So the script did run, and it went looking for the attacker's server, but it didn't execute anything.
+Remember the scenario's description: the file "didn't even run. It just waited." That's the payload being staged for later, which is exactly the second claim in the hypothesis. (Searched for SystemHealthUpdater and nothing comes back. The name only appears inside the encoded commands, where Splunk can't read it.)
+
+From these we can say:
+What was the attacker doing at this step? Running their own code on Tom's machine. That's the Execution tactic, TA0002.
+And how? Through PowerShell. That's Command and Scripting Interpreter, T1059. Its PowerShell sub-technique is T1059.001
+
+# Found out the malicious execution following the initial acces
+
+-> The script we decoded ended by writing to the registry. That's the last claim in the hypothesis, persistence, so let's check that it really happened. Sysmon records a registry value being set as EventCode 13. Let's look for any change under a Run key, on any machine (index=* EventCode=13 TargetObject="*CurrentVersion\\Run*")
+two events are found.
+-> The older one is on paw-tabitha, at 10:56:08: This is Slack adding itself to the Run key, so it opens when the user logs in. It's Slack's own program writing the value, and the value just starts Slack. It happens two minutes before anything on Tom's machine, on a different host, with no link to the npm package. That's normal behavior for Slack.
+It's worth stopping on this one for a second. The search matched a Run key, and Run keys are a classic persistence trick. But matching a pattern doesn't make something malicious. You still have to look at what wrote it and what it runs.
+-> The newer one, at the top of your results, is on paw-tom, at 10:58:29: This one's written by the same hidden PowerShell from the last task, two seconds after it started. The value's name is Windows Update Monitor, which sounds harmless, but it isn't from Windows Update. Decode the Details the same way as before, and you get: Start-Process 'C:\Users\Administrator\AppData\Roaming\SystemHealthUpdater.exe'
+So every time Tom logs in, Windows will quietly start the attacker's file. It didn't need to run straight away. It only needed to be waiting.
+
+So from this info we could say that:
+The attacker wanted to keep their access after a restart or a logoff. That's the Persistence tactic, TA0003.
+And how? With a Run key that starts their program at login. That's Boot or Logon Autostart Execution, T1547. Its sub-technique for this, Registry Run Keys / Startup Folder, is T1547.001.
+
+So the IOC list looks like this:
+HKU\S-1-5-21-1966530601-3185510712-10604624-500\Software\Microsoft\Windows\CurrentVersion\Run
+Windows Update Monitor
+
+So on checking with the initial Hypothesis:
+| Initial Hypothesis | What We Found | Held Up? |
+| :--- | :--- | :--- |
+| Attacker got in through a compromised software package | Tom installed `healthchk-lib@1.0.1`, and its `postinstall` script ran the attacker's code | Yes |
+| Staged a payload for later execution | Script fetches `SystemHealthUpdater.exe` into AppData; logs show no execution yet | Yes |
+| Established persistence | `Windows Update Monitor` Run key starts the file on login | Yes |
+
+Every claim has evidence behind it, and each stage leads straight into the next. So the hypothesis is proven.
+
+
+From this expericence i learnt alot that i can't express in words, but what i can say is i leant a pathway:
+1. Read the hypothesis and the IOCs first
+2. Check the time range when a search comes back empty.
+3. Know which field identifies the machine
+4. Follow the chain
+5. Decode what's hidden
+6. Don't trust a pattern on its own
+7. Use the documentation to put names to accounts
+8. Cover the five Ws to describe and IOCs at each stage.
+
+
+
+
+
+
+
